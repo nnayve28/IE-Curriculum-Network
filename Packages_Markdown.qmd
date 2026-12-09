@@ -29,9 +29,9 @@ asks what students actually do: where they start, which paths they take, and whe
 stop. The data have no prerequisite list, so the structure is built from the order in which
 students take courses.
 
-$$\text{DFW rate}(c) = \frac{\#\,\text{first attempts at } c \text{ ending in D, F, NC, W or WU}}{\#\,\text{first attempts at } c \text{ with a pass or DFW grade}}
-\qquad
-c \text{ is core if } \frac{\#\,\text{students who took } c}{961} \ge 0.30$$
+$$\text{DFW rate}(c) = \frac{\#\,\text{first attempts at } c \text{ ending in D, F, NC, W or WU}}{\#\,\text{first attempts at } c \text{ with a pass or DFW grade}}$$
+
+$$c \text{ is core if } \frac{\#\,\text{students who took } c}{961} \ge 0.30$$
 
 **In the code:** dplyr removes duplicate rows, numbers each student's terms 1, 2, 3, … (`dense_rank`),
 keeps each student's first attempt at each course (`slice_min`), and computes the counts and DFW rates
@@ -396,9 +396,11 @@ IME 305 is the main bridge inside the major.
 
 **How it's computed** (Heileman et al.):
 
-$$b(v) = \#\,\text{courses reachable from } v \qquad
-d(v) = \#\,\text{courses on the longest path through } v \qquad
-c(v) = b(v) + d(v)$$
+$$b(v) = \#\,\text{courses reachable from } v$$
+
+$$d(v) = \#\,\text{courses on the longest path through } v$$
+
+$$c(v) = b(v) + d(v)$$
 
 Each score is divided by 1.5 for the quarter system. Structural complexity is $\sum_v c(v) = 177.98$.
 
@@ -474,8 +476,9 @@ for core IME courses).
 calculus sequence, STAT 321 and IME 326), sorted by term (same-term ties in chain order). The map
 counts students:
 
-$$\text{box}(c) = \#\,\text{students whose path contains } c \qquad
-\text{arrow}(c \to c') = \#\,\text{students whose path has } c \text{ directly followed by } c'$$
+$$\text{box}(c) = \#\,\text{students whose path contains } c$$
+
+$$\text{arrow}(c \to c') = \#\,\text{students whose path has } c \text{ directly followed by } c'$$
 
 The map keeps the most common paths until they cover 80% of students; percentages divide by the
 students in the map.
