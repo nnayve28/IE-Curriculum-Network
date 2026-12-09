@@ -341,20 +341,27 @@ get no arrows because students take them at very different times. Dot size = bet
 
 # Step 2: Which courses hold it together
 
-**How it's computed.**
+**How it's computed.** Two scores for each course $v$ in the Step 1 network.
 
-**Betweenness** (bridges), where $\sigma_{st}$ = number of shortest routes from course $s$ to $t$ and
-$\sigma_{st}(v)$ = how many of them pass through $v$ (pairs with no route are skipped):
+**Betweenness** finds **bridges**: courses that sit on the shortest routes between other courses.
 
 $$B(v) = \sum_{s \ne v \ne t} \frac{\sigma_{st}(v)}{\sigma_{st}}$$
 
-**PageRank** with the arrows reversed (foundations): each course passes its score back to the courses
-it builds on, split evenly among them.
+- $s$, $t$: a start course and an end course (any pair other than $v$).
+- $\sigma_{st}$: the number of shortest routes from $s$ to $t$; $\sigma_{st}(v)$: how many of them pass through $v$.
+- Each pair adds the share of its shortest routes that go through $v$; pairs with no route add 0.
+
+**PageRank**, with the arrows reversed, finds **foundations**: a course scores high when many courses
+build on it, especially courses that are themselves built on.
 
 $$PR(v) = \frac{1-d}{N} + d \left( \sum_{w:\, v \to w} \frac{PR(w)}{k_{\text{in}}(w)} + \frac{1}{N}\sum_{u:\, k_{\text{in}}(u) = 0} PR(u) \right)$$
 
-$d = 0.85$ (igraph's default), $N = 36$ courses, $k_{\text{in}}(w)$ = number of arrows into $w$. Courses
-with no arrows in spread their score evenly. The scores are solved together and sum to 1.
+- $w$: a course that builds on $v$ (an arrow $v \to w$). $k_{\text{in}}(w)$: how many courses $w$ builds
+  on, so $w$ splits its score evenly among them.
+- $u$: a course with no arrows in. It builds on nothing, so its score is spread over all courses.
+- $N = 36$ courses. $d = 0.85$ (igraph's default) is the weight on the network; $\frac{1-d}{N}$ gives
+  every course a small base score.
+- The scores are solved together and sum to 1, so the average course scores $1/36 \approx 0.028$.
 
 **In the code:** igraph's `betweenness(net)` (directed, not normalized) and
 `page_rank(reverse_edges(net))`.
@@ -394,7 +401,8 @@ IME 305 is the main bridge inside the major.
 
 # Step 3: Curricular complexity
 
-**How it's computed** (Heileman et al.):
+**How it's computed** (Heileman et al.'s Curricular Analytics), treating the Step 1 arrows as
+prerequisites:
 
 $$b(v) = \#\,\text{courses reachable from } v$$
 
@@ -402,7 +410,13 @@ $$d(v) = \#\,\text{courses on the longest path through } v$$
 
 $$c(v) = b(v) + d(v)$$
 
-Each score is divided by 1.5 for the quarter system. Structural complexity is $\sum_v c(v) = 177.98$.
+- $b(v)$, the **blocking factor**: every course you can reach from $v$ by following arrows. Not passing
+  $v$ holds all of them up.
+- $d(v)$, the **delay factor**: the number of courses in the longest chain that includes $v$. Not
+  passing $v$ pushes back the whole chain.
+- $c(v)$, the **cruciality**: the two added together.
+- Each score is divided by 1.5 for the quarter system. **Structural complexity** adds up $c(v)$ over
+  all 36 courses: $\sum_v c(v) = 177.98$.
 
 **In the code:** the Step 1 network becomes a plan of study (each course's arrows in = its
 prerequisites), and CurricularComplexity's `structural_complexity(..., quarters = TRUE)` returns
@@ -473,16 +487,16 @@ for core IME courses).
 
 # Step 4: Following students through the gateway chain
 
-**How it's computed.** Each student's **path** is their enrollments in seven gateway courses (the
-calculus sequence, STAT 321 and IME 326), sorted by term (same-term ties in chain order). The map
-counts students:
+**How it's computed.** A student's **path** is their enrollments in seven gateway courses (MATH 141,
+142, 143, 241, 244, STAT 321 and IME 326) in term order. Retakes stay in, and courses taken in the same
+term go in chain order. The process map counts students, where $c$ and $c'$ are gateway courses:
 
 $$\text{box}(c) = \#\,\text{students whose path contains } c$$
 
 $$\text{arrow}(c \to c') = \#\,\text{students whose path has } c \text{ directly followed by } c'$$
 
-The map keeps the most common paths until they cover 80% of students; percentages divide by the
-students in the map.
+The map shows the most common paths, adding them until they cover 80% of students. Percentages are
+out of the students in the map.
 
 **In the code:** bupaR's `eventlog()` builds the log (student = case, course = activity, term =
 time), edeaR's `filter_trace_frequency(0.80)` keeps the common paths, and processmapR's
