@@ -56,7 +56,6 @@ library(edeaR)                 # filters for event logs
 library(processmapR)           # process maps
 library(visNetwork)            # interactive networks
 library(plotly)                # interactive charts
-library(DT)                    # searchable tables
 
 theme_set(theme_minimal())
 
@@ -134,13 +133,14 @@ length(core)
 ```
 
 ```{r data-table}
-# The 49 core courses: search, sort or page through
+# The 10 most-taken of the 49 core courses
 courses |>
   filter(course %in% core) |>
-  arrange(desc(share)) |>
+  arrange(desc(share), course) |>
+  head(10) |>
   transmute(Course = course, Subject = subject, Students = students,
             `Share of students` = round(share, 2), `DFW rate` = round(dfw_rate, 3)) |>
-  datatable(rownames = FALSE, options = list(pageLength = 10))
+  knitr::kable(caption = "The 10 most-taken core courses (of 49)")
 ```
 
 <details>
@@ -164,8 +164,8 @@ which can rescale its scores for Cal Poly's quarter system.
 **bupaR** (with **edeaR** and **processmapR**) allows us to use process mining in R. Here a student is the "case", a course is the "activity", and the term is the "time".
 bupaR builds the log, edeaR filters it, and processmapR draws the map.
 
-**visNetwork**, **plotly** and **DT** make the results interactive: networks you can zoom and
-search, charts with hover values, and searchable tables. Everything still works as one HTML file.
+**visNetwork** and **plotly** make the results interactive: networks you can zoom and search, and
+charts with hover values. Everything still works as one HTML file.
 
 Stavrinides and Zuev's 2023 course-network paper used Python (NetworkX for centrality, toposort for
 ordering courses into levels, Gephi for figures). No R package computes the breadth, depth and flux
@@ -460,10 +460,11 @@ complexity <- structural_complexity(pos, include_coreqs = FALSE,
                                     term_weighted = FALSE, quarters = TRUE)
 complexity$`Course Crucialities` |>
   left_join(courses |> select(Course = course, dfw_rate), by = "Course") |>
-  arrange(desc(Cruciality)) |>
+  arrange(desc(Cruciality), Course) |>
+  head(10) |>
   mutate(across(where(is.numeric), \(x) round(x, 2))) |>
   rename(`DFW rate` = dfw_rate) |>
-  datatable(rownames = FALSE, options = list(pageLength = 10))
+  knitr::kable(caption = "The 10 most crucial courses (of 36)")
 ```
 
 **Result.** MATH 141 and MATH 142 have the highest cruciality, with MATH 143 in the top five. Math and
@@ -557,12 +558,13 @@ log |>
 ```
 
 ```{r variants}
-# Most common paths through the chain
+# The 5 most common paths through the chain
 traces(log) |>
   arrange(desc(absolute_frequency)) |>
+  head(5) |>
   transmute(Path = gsub(",", " \u2192 ", trace), Students = absolute_frequency,
             Share = round(relative_frequency, 3)) |>
-  datatable(rownames = FALSE, options = list(pageLength = 5))
+  knitr::kable(caption = "The 5 most common paths (of 254)")
 ```
 
 ```{r repeats}
@@ -681,11 +683,15 @@ In the network: green = followed, red dashed = not seen in enrollment order, ora
 a course not in the enrollment network, grey = enrollment order the catalog doesn't require.
 
 ```{r catalog-tables}
-# Catalog prerequisites with the catalog's wording
+# The catalog prerequisites students take in order, but too far apart for an arrow
 catalog_check |>
-  left_join(catalog |> distinct(course, catalog_text), by = c("to" = "course")) |>
-  transmute(Course = to, Requires = from, Result = result, `Catalog text` = catalog_text) |>
-  datatable(rownames = FALSE, options = list(pageLength = 10))
+  filter(result == "Not seen in enrollment order") |>
+  left_join(pair_summary, by = c("from" = "course_A", "to" = "course_B")) |>
+  arrange(desc(gap), from) |>
+  transmute(Requires = from, Course = to, Students = n_both,
+            `Took it first` = scales::percent(share_A_first, accuracy = 1),
+            `Median gap (terms)` = gap) |>
+  knitr::kable(align = "llrrr", caption = "The 7 catalog prerequisites not seen in enrollment order")
 ```
 
 **Result.** Students follow 21 of the 42 catalog prerequisites. Seven more (such as MATH 142 → STAT 321)
