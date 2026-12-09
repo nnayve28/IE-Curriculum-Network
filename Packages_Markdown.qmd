@@ -33,6 +33,10 @@ $$\text{DFW rate}(c) = \frac{\#\,\text{first attempts at } c \text{ ending in D,
 \qquad
 c \text{ is core if } \frac{\#\,\text{students who took } c}{961} \ge 0.30$$
 
+**In the code:** dplyr removes duplicate rows, numbers each student's terms 1, 2, 3, … (`dense_rank`),
+keeps each student's first attempt at each course (`slice_min`), and computes the counts and DFW rates
+above (`summarise`).
+
 ```{r setup}
 #| results: hide
 #| message: false
@@ -66,11 +70,14 @@ subject_colors <- c("Math & Stats"   = "#257de0",
 
 ```{r data}
 #| results: hide
-# Read a CSV from this folder if it's here, otherwise from the GitHub repo
+# Read a CSV from this folder or a DATA folder; if it isn't on this computer, read it from the GitHub repo
 repo_url <- "https://raw.githubusercontent.com/nnayve28/IE-Curriculum-Netowork/main/"
 read_repo_csv <- function(file) {
-  path <- if (file.exists(file)) file else paste0(repo_url, file)
-  read_csv(path, show_col_types = FALSE)
+  local <- c(file, file.path("DATA", file))
+  path  <- if (any(file.exists(local))) local[file.exists(local)][1] else paste0(repo_url, file)
+  tryCatch(read_csv(path, show_col_types = FALSE),
+           error = function(e) stop("Can't find ", file, ". Put it in the same folder as this ",
+                                    "file (or in DATA/), or push it to the GitHub repo.", call. = FALSE))
 }
 
 # Read the data: one row per student, course and term
@@ -178,6 +185,10 @@ g_{AB} = \operatorname{median}\big(t(B) - t(A)\big)$$
 
 Draw A → B when $n_{AB} \ge 100$, $p_{AB} \ge 0.90$ and $g_{AB} \le 2$. Same-term pairs count
 against both directions.
+
+**In the code:** a self-join pairs every two courses each student took, `summarise` computes $n$, $p$
+and $g$, `filter` applies the three rules, and igraph's `graph_from_data_frame` turns the kept pairs
+into the network. A loop then removes shortcuts, and `topo_sort` assigns the levels.
 
 ```{r network}
 #| results: hide
@@ -345,6 +356,9 @@ $$PR(v) = \frac{1-d}{N} + d \left( \sum_{w:\, v \to w} \frac{PR(w)}{k_{\text{in}
 $d = 0.85$ (igraph's default), $N = 36$ courses, $k_{\text{in}}(w)$ = number of arrows into $w$. Courses
 with no arrows in spread their score evenly. The scores are solved together and sum to 1.
 
+**In the code:** igraph's `betweenness(net)` (directed, not normalized) and
+`page_rank(reverse_edges(net))`.
+
 ```{r fig-centrality}
 # Top bridge courses (10 highest; tied scores can add a bar). Hover for values.
 p_bridge <- scores |>
@@ -387,6 +401,10 @@ d(v) = \#\,\text{courses on the longest path through } v \qquad
 c(v) = b(v) + d(v)$$
 
 Each score is divided by 1.5 for the quarter system. Structural complexity is $\sum_v c(v) = 177.98$.
+
+**In the code:** the Step 1 network becomes a plan of study (each course's arrows in = its
+prerequisites), and CurricularComplexity's `structural_complexity(..., quarters = TRUE)` returns
+$b$, $d$ and $c$ for every course.
 
 ```{r blocking-example}
 #| fig-width: 11
@@ -461,6 +479,10 @@ $$\text{box}(c) = \#\,\text{students whose path contains } c \qquad
 
 The map keeps the most common paths until they cover 80% of students; percentages divide by the
 students in the map.
+
+**In the code:** bupaR's `eventlog()` builds the log (student = case, course = activity, term =
+time), edeaR's `filter_trace_frequency(0.80)` keeps the common paths, and processmapR's
+`process_map()` draws the map. Repeated courses stay in, so a repeat shows up as a loop.
 
 ```{r eventlog}
 #| results: hide
@@ -561,6 +583,9 @@ $A \leadsto B$ when you can get from A to B by following arrows. Then a catalog 
 **followed** if $A \leadsto B$ in the Step 1 network, and a Step 1 arrow is **required** if
 $A \leadsto B$ in the catalog network.
 
+**In the code:** the catalog links become a second igraph network, and `reaches()` checks each arrow
+against the other network with `distances()` (a finite distance means a route exists).
+
 ```{r catalog}
 #| results: hide
 # Official 2022-26 catalog requirements: one row per required course
@@ -649,6 +674,9 @@ visNetwork(nodes5, links5, width = "100%", height = "650px") |>
   visPhysics(enabled = FALSE)
 ```
 
+In the network: green = followed, red dashed = not seen in enrollment order, orange dashed = involves
+a course not in the enrollment network, grey = enrollment order the catalog doesn't require.
+
 ```{r catalog-tables}
 # Catalog prerequisites with the catalog's wording
 catalog_check |>
@@ -656,9 +684,6 @@ catalog_check |>
   transmute(Course = to, Requires = from, Result = result, `Catalog text` = catalog_text) |>
   datatable(rownames = FALSE, options = list(pageLength = 10))
 ```
-
-In the network: green = followed, red dashed = not seen in enrollment order, orange dashed = involves
-a course not in the enrollment network, grey = enrollment order the catalog doesn't require.
 
 **Result.** Students follow 21 of the 42 catalog prerequisites. Seven more (such as MATH 142 → STAT 321)
 have $p_{AB} \ge 0.96$ but $g_{AB} \ge 3$, so the 2-term rule leaves them out; 14 involve courses
