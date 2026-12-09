@@ -9,6 +9,7 @@ format:
     code-fold: true
     code-summary: "Show code"
     embed-resources: true
+    html-math-method: mathml   # formulas display offline
 execute:
   warning: false
   message: false
@@ -28,6 +29,10 @@ asks what students actually do: where they start, which paths they take, and whe
 stop. The data have no prerequisite list, so the structure is built from the order in which
 students take courses.
 
+$$\text{DFW rate}(c) = \frac{\#\,\text{first attempts at } c \text{ ending in D, F, NC, W or WU}}{\#\,\text{first attempts at } c \text{ with a pass or DFW grade}}
+\qquad
+c \text{ is core if } \frac{\#\,\text{students who took } c}{961} \ge 0.30$$
+
 ```{r setup}
 #| results: hide
 #| message: false
@@ -45,6 +50,9 @@ library(CurricularComplexity)  # curriculum metrics (blocking, delay, complexity
 library(bupaR)                 # process mining: event logs
 library(edeaR)                 # filters for event logs
 library(processmapR)           # process maps
+library(visNetwork)            # interactive networks
+library(plotly)                # interactive charts
+library(DT)                    # searchable tables
 
 theme_set(theme_minimal())
 
@@ -58,8 +66,15 @@ subject_colors <- c("Math & Stats"   = "#257de0",
 
 ```{r data}
 #| results: hide
+# Read a CSV from this folder if it's here, otherwise from the GitHub repo
+repo_url <- "https://raw.githubusercontent.com/nnayve28/IE-Curriculum-Netowork/main/"
+read_repo_csv <- function(file) {
+  path <- if (file.exists(file)) file else paste0(repo_url, file)
+  read_csv(path, show_col_types = FALSE)
+}
+
 # Read the data: one row per student, course and term
-enroll <- read_csv("https://raw.githubusercontent.com/nnayve28/IE-Curriculum-Netowork/main/enroll.csv", show_col_types = FALSE)
+enroll <- read_repo_csv("enroll.csv")
 
 # 1. Give each course one name (e.g. "MATH 142") and label each grade:
 #    TRUE = DFW, FALSE = pass, NA = no letter grade (left out of DFW rates)
@@ -111,7 +126,18 @@ nrow(enroll)
 length(core)
 ```
 
-# The packages
+```{r data-table}
+# The 49 core courses: search, sort or page through
+courses |>
+  filter(course %in% core) |>
+  arrange(desc(share)) |>
+  transmute(Course = course, Subject = subject, Students = students,
+            `Share of students` = round(share, 2), `DFW rate` = round(dfw_rate, 3)) |>
+  datatable(rownames = FALSE, options = list(pageLength = 10))
+```
+
+<details>
+<summary><b>R packages used</b> (click to open)</summary>
 
 **igraph** is the main package for network analysis in R. It stores the courses and the links between
 them as a graph and does the computing: finding paths, ordering courses into levels, and ranking
@@ -131,18 +157,27 @@ which can rescale its scores for Cal Poly's quarter system.
 **bupaR** (with **edeaR** and **processmapR**) allows us to use process mining in R. Here a student is the "case", a course is the "activity", and the term is the "time".
 bupaR builds the log, edeaR filters it, and processmapR draws the map.
 
+**visNetwork**, **plotly** and **DT** make the results interactive: networks you can zoom and
+search, charts with hover values, and searchable tables. Everything still works as one HTML file.
+
 Stavrinides and Zuev's 2023 course-network paper used Python (NetworkX for centrality, toposort for
 ordering courses into levels, Gephi for figures). No R package computes the breadth, depth and flux
 measures from their 2025 paper; the course levels built in Step 1 are the starting point for
 computing them later.
 
+</details>
+
 # Step 1: Building the course network
 
-The catalog says which courses *require* which. Our data only say when students *took* each course.
-So we ask: for each pair of courses, do most students take one before the other? If at least
-90% of the students who took both took course A first, usually within two terms, we draw an arrow
-from A to B. We then remove "shortcut" arrows that are already implied by a chain (if A → B → C,
-we don't also need A → C). This is called transitive reduction.
+**How it's computed.** For each pair of core courses (A, B), take the students who took both, with
+$t(A)$ = the student's term number for their first attempt at A (1 = their first term enrolled):
+
+$$n_{AB} = \#\,\text{students who took both} \qquad
+p_{AB} = \frac{\#\,\{t(A) < t(B)\}}{n_{AB}} \qquad
+g_{AB} = \operatorname{median}\big(t(B) - t(A)\big)$$
+
+Draw A → B when $n_{AB} \ge 100$, $p_{AB} \ge 0.90$ and $g_{AB} \le 2$. Same-term pairs count
+against both directions.
 
 ```{r network}
 #| results: hide
@@ -185,6 +220,53 @@ net <- delete_vertices(net, V(net)[degree(net) == 0])
 net
 ```
 
+```{r rule-example}
+#| fig-height: 3.6
+# Six real pairs checked against the three rules
+pair_examples <- tibble(
+  course_A = c("MATH 142", "STAT 321", "MATH 142", "MATH 142", "MATH 142", "MATH 142"),
+  course_B = c("MATH 143", "IME 326",  "MATH 241", "IME 223",  "ENGL 149", "CHEM 124")) |>
+  left_join(pair_summary, by = c("course_A", "course_B")) |>
+  mutate(pair   = paste(course_A, "\u2192", course_B),
+         passes = n_both >= 100 & share_A_first >= 0.90 & gap <= 2,
+         kept   = mapply(\(a, b) are_adjacent(net, a, b), course_A, course_B),
+         result = case_when(kept                 ~ "Arrow",
+                            passes               ~ "Passes, but removed as a shortcut",
+                            share_A_first < 0.90 ~ "No arrow: under 90% took A first",
+                            TRUE                 ~ "No arrow: usually more than 2 terms apart"),
+         label  = paste0(pair, "\n", n_both, " students, ", gap, "-term gap"))
+
+ggplot(pair_examples, aes(share_A_first, reorder(label, share_A_first), colour = result)) +
+  geom_vline(xintercept = 0.90, linetype = 2, colour = "grey50") +
+  geom_point(size = 4) +
+  scale_x_continuous(labels = scales::percent, limits = c(0, 1.02)) +
+  scale_colour_manual(values = c("Arrow" = "#00b894",
+                                 "Passes, but removed as a shortcut" = "#f2a600",
+                                 "No arrow: under 90% took A first" = "#d63031",
+                                 "No arrow: usually more than 2 terms apart" = "#ee7fac")) +
+  labs(x = "Share of students who took A first (dashed line = 90%)", y = NULL, colour = NULL)
+```
+
+**Transitive reduction:** remove A → B whenever another route from A to B exists. 54 arrows → 47.
+
+```{r shortcut-example}
+#| fig-height: 1.6
+# MATH 142 -> MATH 241 passes the rules, but MATH 142 -> MATH 143 -> MATH 241 already covers it
+chain3 <- tibble(name = c("MATH 142", "MATH 143", "MATH 241"), x = 1:3)
+ggplot() +
+  geom_segment(aes(x = c(1.25, 2.25), xend = c(1.75, 2.75), y = 0, yend = 0),
+               arrow = arrow(length = unit(3, "mm")), colour = "grey40") +
+  geom_curve(aes(x = 1, xend = 3, y = 0.12, yend = 0.12), curvature = -0.3, linetype = 2,
+             colour = "#f2a600", arrow = arrow(length = unit(3, "mm"))) +
+  annotate("text", x = 2, y = 0.55, label = "shortcut: removed", colour = "#f2a600") +
+  geom_label(data = chain3, aes(x, 0, label = name)) +
+  coord_cartesian(xlim = c(0.6, 3.4), ylim = c(-0.2, 0.7)) +
+  theme_void()
+```
+
+**Levels** (the columns): $\ell(v) = 1$ if no arrows come into $v$, otherwise
+$\ell(v) = 1 + \max_{u \to v} \ell(u)$.
+
 ```{r strata}
 #| results: hide
 # Give each course a LEVEL (the column it sits in on the figure):
@@ -213,100 +295,131 @@ scores <- data.frame(course      = V(net)$name,
   left_join(courses |> select(course, subject, dfw_rate), by = "course")
 ```
 
-```{r fig-network}
-#| fig-width: 11
-#| fig-height: 7
-# tidygraph: add each course's subject to the network
-plot_net <- as_tbl_graph(net) |>
-  left_join(courses |> select(name = course, subject), by = "name")
+```{r net-interactive}
+# Interactive version: zoom, drag, hover a course for details,
+# or pick one from the menu to highlight the courses linked to it
+nodes <- scores |>
+  left_join(courses |> select(course, students), by = "course") |>
+  mutate(id    = course,
+         label = course,
+         level = V(net)$level[match(course, V(net)$name)],
+         color = unname(subject_colors[subject]),
+         value = betweenness + 1,                     # dot size
+         title = paste0("<b>", course, "</b><br>Students: ", students,
+                        "<br>DFW rate: ", round(100 * dfw_rate), "%",
+                        "<br>Betweenness: ", round(betweenness, 1),
+                        "<br>PageRank: ", round(pagerank, 3)))
 
-# ggraph: arrows + dots + labels, laid out in levels
-ggraph(plot_net, layout = "sugiyama", layers = V(net)$level) +
-  geom_edge_link(arrow = arrow(length = unit(2, "mm")),
-                 end_cap = circle(4, "mm"), colour = "grey65") +
-  geom_node_point(aes(colour = subject, size = betweenness)) +
-  geom_node_text(aes(label = name), size = 2.7, vjust = -1.6) +
-  scale_colour_manual(values = subject_colors) +
-  coord_flip() + scale_y_reverse() +     # levels become columns, level 1 on the left
-  theme_void() +
-  labs(title = "IE core courses: which courses students take first",
-       colour = "Subject", size = "Betweenness")
+# Layered layout: level = column, sugiyama sets the row
+rows <- layout_with_sugiyama(net, layers = V(net)$level)$layout[, 1]
+nodes <- nodes |> mutate(x = level * 220, y = rows[match(course, V(net)$name)] * 70)
+
+links <- as_data_frame(net) |> select(from, to) |> mutate(arrows = "to")
+
+visNetwork(nodes, links, width = "100%", height = "600px") |>
+  visNodes(physics = FALSE) |>
+  visEdges(color = "grey", smooth = FALSE) |>
+  visOptions(highlightNearest = list(enabled = TRUE, degree = 1),
+             nodesIdSelection = list(main = "Pick a course")) |>
+  visPhysics(enabled = FALSE)
 ```
 
-**How to read it.** Each dot is a course and each arrow means "students take this one first."
-Courses are arranged in columns, or **levels**: a course's column is set by the longest chain of
-courses leading into it, so earlier courses sit on the left and later ones on the right.
-Dot color shows the subject, and dot size shows how much of a "bridge" the course is (explained in
-Step 2). It is drawn like a prerequisite network, but the arrows come from enrollment order, not the
-catalog.
-
-**What it shows.** Without any catalog input, the data rebuild the familiar sequences: calculus
-(MATH 141 → 142 → 143 → 241 → 244), physics, the math → electrical engineering chain, STAT 321 →
-IME 326, and senior design (IME 481 → 482 → 483). The lower division is a long, seven-level math,
-physics and engineering chain. The IME upper division is a separate, shallower cluster that starts
-at STAT 321 and IME 301. Thirteen core courses are left out because students take them at very
-different times.
+**Result.** Without any catalog input, the data rebuild the calculus sequence, physics, math →
+electrical engineering, STAT 321 → IME 326 and senior design (IME 481 → 482 → 483). 13 core courses
+get no arrows because students take them at very different times. Dot size = betweenness (Step 2).
 
 # Step 2: Which courses hold it together
 
-Once we have a network, **centrality** measures tell us which courses matter most. "Matters" can
-mean different things, so we use two different measures.
+**How it's computed.**
 
-**Betweenness** counts how often a course sits on the shortest route between two other courses. A
-high-betweenness course is a **bridge**: falling behind there slows the trip from early courses to
-advanced ones.
+**Betweenness** (bridges), where $\sigma_{st}$ = number of shortest routes from course $s$ to $t$ and
+$\sigma_{st}(v)$ = how many of them pass through $v$ (pairs with no route are skipped):
 
-**PageRank** scores a course highly when many
-important courses depend on it. We run it with the arrows reversed so that it rewards
-**foundations**: courses that many others build on.
+$$B(v) = \sum_{s \ne v \ne t} \frac{\sigma_{st}(v)}{\sigma_{st}}$$
+
+**PageRank** with the arrows reversed (foundations): each course passes its score back to the courses
+it builds on, split evenly among them.
+
+$$PR(v) = \frac{1-d}{N} + d \left( \sum_{w:\, v \to w} \frac{PR(w)}{k_{\text{in}}(w)} + \frac{1}{N}\sum_{u:\, k_{\text{in}}(u) = 0} PR(u) \right)$$
+
+$d = 0.85$ (igraph's default), $N = 36$ courses, $k_{\text{in}}(w)$ = number of arrows into $w$. Courses
+with no arrows in spread their score evenly. The scores are solved together and sum to 1.
 
 ```{r fig-centrality}
-#| fig-width: 7
-#| fig-height: 4
-# Top bridge courses (10 highest; tied scores can add a bar)
-scores |>
+# Top bridge courses (10 highest; tied scores can add a bar). Hover for values.
+p_bridge <- scores |>
   slice_max(betweenness, n = 10) |>
-  ggplot(aes(x = betweenness, y = reorder(course, betweenness), fill = subject)) +
+  ggplot(aes(x = betweenness, y = reorder(course, betweenness), fill = subject,
+             text = paste0(course, "<br>Betweenness: ", round(betweenness, 1)))) +
   geom_col() +
   scale_fill_manual(values = subject_colors) +
   labs(title = "Bridge courses (betweenness)", x = "Betweenness", y = NULL, fill = "Subject")
+ggplotly(p_bridge, tooltip = "text")
+```
 
-# Top 10 foundation courses
-scores |>
+```{r fig-pagerank}
+# Top 10 foundation courses. Hover for values.
+p_found <- scores |>
   slice_max(pagerank, n = 10) |>
-  ggplot(aes(x = pagerank, y = reorder(course, pagerank), fill = subject)) +
+  ggplot(aes(x = pagerank, y = reorder(course, pagerank), fill = subject,
+             text = paste0(course, "<br>PageRank: ", round(pagerank, 3)))) +
   geom_col() +
   scale_fill_manual(values = subject_colors) +
   labs(title = "Foundation courses (PageRank, arrows reversed)", x = "PageRank", y = NULL, fill = "Subject")
+ggplotly(p_found, tooltip = "text")
 ```
 
 ```{r centrality-table}
 #| results: hide
 # The scores behind the charts
-scores |> arrange(desc(betweenness)) |> head(8)
+scores |> arrange(desc(betweenness)) |> head(10)
 ```
 
-**How to read it.** The first chart ranks the top bridge courses and the second ranks the top
-foundations. Colors match the network figure. The two charts use different scales, so compare rankings, not
-bar lengths across charts.
-
-**What it shows.** The math sequence dominates both. MATH 143 is the strongest bridge, and MATH 141
-and MATH 142 are the strongest foundations. IME 305 is the key bridge inside the major. STAT 321 is a
-useful contrast: it is a strong foundation (most of the IME upper division sits downstream of it) but not a bridge, because
-the IME cluster starts with it rather than passing through it.
+**Result.** MATH 143 is the strongest bridge; MATH 141 and MATH 142 are the strongest foundations.
+IME 305 is the main bridge inside the major.
 
 # Step 3: Curricular complexity
 
-Next, the network goes into **CurricularComplexity**. MATH 141 and MATH 142 have
-the highest overall importance score (**cruciality**, blocking plus delay), and MATH 143 is in the top
-five. These are the same courses the centrality step picked out. Math and statistics also have the
-highest DFW rates of any subject group: a median of about 16% for core math and statistics courses,
-against about 1% for core IME courses. These courses combine high
-**structural** complexity (their position in the network) with high **instructional** complexity
-(how hard they are to pass), which is where students are most likely to be delayed.
+**How it's computed** (Heileman et al.):
+
+$$b(v) = \#\,\text{courses reachable from } v \qquad
+d(v) = \#\,\text{courses on the longest path through } v \qquad
+c(v) = b(v) + d(v)$$
+
+Each score is divided by 1.5 for the quarter system. Structural complexity is $\sum_v c(v) = 177.98$.
+
+```{r blocking-example}
+#| fig-width: 11
+#| fig-height: 6
+# MATH 141 as an example: the courses downstream of it, and one of its longest chains
+downstream <- setdiff(subcomponent(net, "MATH 141", mode = "out")$name, "MATH 141")
+longest    <- c("MATH 141", "MATH 142", "MATH 143", "MATH 241", "MATH 244", "EE 201", "EE 321")
+chain_links <- paste(head(longest, -1), longest[-1])
+
+as_tbl_graph(net) |>
+  mutate(role = case_when(name == "MATH 141"     ~ "MATH 141",
+                          name %in% longest      ~ "Longest chain",
+                          name %in% downstream   ~ "Blocked by MATH 141",
+                          TRUE                   ~ "Not affected")) |>
+  activate(edges) |>
+  mutate(on_chain = paste(.N()$name[from], .N()$name[to]) %in% chain_links) |>
+  ggraph(layout = "sugiyama", layers = V(net)$level) +
+  geom_edge_link(aes(colour = on_chain, width = on_chain),
+                 arrow = arrow(length = unit(2, "mm")), end_cap = circle(3, "mm")) +
+  geom_node_point(aes(colour = role), size = 4) +
+  geom_node_text(aes(label = name), size = 2.7, vjust = -1.4) +
+  scale_edge_colour_manual(values = c(`TRUE` = "#d63031", `FALSE` = "grey80"), guide = "none") +
+  scale_edge_width_manual(values = c(`TRUE` = 1.2, `FALSE` = 0.4), guide = "none") +
+  scale_colour_manual(values = c("MATH 141" = "#257de0", "Longest chain" = "#d63031",
+                                 "Blocked by MATH 141" = "#f2a600", "Not affected" = "grey75")) +
+  coord_flip() + scale_y_reverse() +
+  theme_void() +
+  labs(colour = NULL)
+```
+
+MATH 141: $b = 16/1.5 = 10.67$, $d = 7/1.5 = 4.67$ (red: one of its 7-course chains), $c = 15.33$.
 
 ```{r curricular-complexity}
-#| results: hide
 # CurricularComplexity wants one row per course with its term and its
 # prerequisites written as text, e.g. "MATH 141,PHYS 141"
 prereqs <- as_data_frame(net) |>
@@ -325,14 +438,29 @@ pos <- create_plan_of_study(Course = plan$Course,
 # quarters = TRUE rescales the scores for a quarter-system school
 complexity <- structural_complexity(pos, include_coreqs = FALSE,
                                     term_weighted = FALSE, quarters = TRUE)
-complexity$`Course Crucialities` |> arrange(desc(Cruciality)) |> head(8)
+complexity$`Course Crucialities` |>
+  left_join(courses |> select(Course = course, dfw_rate), by = "Course") |>
+  arrange(desc(Cruciality)) |>
+  mutate(across(where(is.numeric), \(x) round(x, 2))) |>
+  rename(`DFW rate` = dfw_rate) |>
+  datatable(rownames = FALSE, options = list(pageLength = 10))
 ```
+
+**Result.** MATH 141 and MATH 142 have the highest cruciality, with MATH 143 in the top five. Math and
+statistics also have the highest DFW rates of any subject group (median about 16%, against about 1%
+for core IME courses).
 
 # Step 4: Following students through the gateway chain
 
-The last step switches from structure to flow. We take seven gateway courses (the calculus
-sequence, STAT 321 and IME 326) and treat every student's enrollments in them as a path. bupaR
-turns this into an event log, and processmapR draws the map.
+**How it's computed.** Each student's **path** is their enrollments in seven gateway courses (the
+calculus sequence, STAT 321 and IME 326), sorted by term (same-term ties in chain order). The map
+counts students:
+
+$$\text{box}(c) = \#\,\text{students whose path contains } c \qquad
+\text{arrow}(c \to c') = \#\,\text{students whose path has } c \text{ directly followed by } c'$$
+
+The map keeps the most common paths until they cover 80% of students; percentages divide by the
+students in the map.
 
 ```{r eventlog}
 #| results: hide
@@ -361,6 +489,39 @@ n_cases(log)
 n_traces(log)
 ```
 
+```{r path-example}
+#| fig-height: 2.6
+# Three real students (all grades recorded), shown as paths
+as_path <- function(...) paste(c(...), collapse = " \u2192 ")
+student_examples <- c(
+  "Student A" = as_path("MATH 142", "MATH 143", "MATH 241", "MATH 244", "STAT 321", "IME 326"),
+  "Student B" = as_path("MATH 141", "MATH 142", "MATH 143", "MATH 241", "MATH 244", "STAT 321", "IME 326"),
+  "Student C" = as_path("MATH 141", "MATH 142", "MATH 142", "MATH 143", "MATH 241", "MATH 244", "STAT 321", "IME 326"))
+
+picked <- gw |>
+  group_by(DEIDENTIFIED_ID) |>
+  summarise(path = paste(course, collapse = " \u2192 "), graded = all(!is.na(dfw)), .groups = "drop") |>
+  filter(graded, path %in% student_examples) |>
+  group_by(path) |> slice(1) |> ungroup() |>
+  mutate(student = names(student_examples)[match(path, student_examples)])
+
+gw |>
+  inner_join(picked |> select(DEIDENTIFIED_ID, student), by = "DEIDENTIFIED_ID") |>
+  group_by(student) |>
+  mutate(step = row_number(), outcome = ifelse(dfw, "DFW", "Pass")) |>
+  ungroup() |>
+  ggplot(aes(step, student)) +
+  geom_line(aes(group = student), colour = "grey75") +
+  geom_point(aes(colour = outcome), size = 5) +
+  geom_text(aes(label = course), vjust = -1.4, size = 2.8) +
+  scale_colour_manual(values = c(Pass = "#00b894", DFW = "#d63031")) +
+  scale_y_discrete(limits = rev) +
+  scale_x_continuous(breaks = 1:8) +
+  labs(x = "Enrollment order", y = NULL, colour = NULL)
+```
+
+Three real paths: Student C repeats MATH 142 after a D (a loop in the map).
+
 ```{r processmap}
 # Keep the most common paths (covering 80% of students), then draw the map
 log |>
@@ -371,34 +532,153 @@ log |>
 ```
 
 ```{r variants}
-#| results: hide
 # Most common paths through the chain
-traces(log) |> arrange(desc(absolute_frequency)) |> head(5)
+traces(log) |>
+  arrange(desc(absolute_frequency)) |>
+  transmute(Path = gsub(",", " \u2192 ", trace), Students = absolute_frequency,
+            Share = round(relative_frequency, 3)) |>
+  datatable(rownames = FALSE, options = list(pageLength = 5))
+```
 
+```{r repeats}
+#| results: hide
 # Share of students who took each gateway course more than once
 gw |>
   count(DEIDENTIFIED_ID, course) |>
   group_by(course) |>
-  summarise(repeated = mean(n > 1))
+  summarise(students = n(), repeated = mean(n > 1))
 ```
 
-**How to read it.** Paths run from the Start circle on the left to the End circle on the right.
-Each box is a course and each arrow is a "next course" step. The numbers give how many students took
-that step and what share of the students in the map that is. Thicker arrows and darker boxes mean
-more students. A loop back to the same box means a student took the course again. To keep the map
-readable, it shows only the most common paths, which together cover 80% of students (762 of 943).
+**Result.** The map covers 762 of 943 students. The 943 follow 254 different paths, and the most
+common covers only 13%. About 39% start at MATH 141, 32% at MATH 142 and 20% at MATH 143. MATH 142 is
+repeated most often (16% of its students).
 
-**What it shows.** There is no single route. The 943 students in this chain follow 254 different
-paths, and the most common one covers only about 13% of them. Students also start in different
-places: about 39% at MATH 141, 32% at MATH 142 and 20% at MATH 143, likely reflecting AP or transfer
-credit. Repeats cluster early: MATH 142 is repeated most often (by about 16% of its students), while
-STAT 321 and IME 326 are rarely repeated (3% and 1%). 337 of the 943 students (36%) have not taken
-IME 326. Part of that is students leaving the major, and part is timing: only about 27% of students
-admitted from Fall 2023 on have reached it.
+# Step 5: Comparing with the 2022–26 catalog
+
+**How it's computed.** Prerequisites come from the 2022–2026 Cal Poly Catalog
+(`catalog_prereqs_2022_26.csv`); for "A or B", each listed core course gets an arrow. Write
+$A \leadsto B$ when you can get from A to B by following arrows. Then a catalog prerequisite A → B is
+**followed** if $A \leadsto B$ in the Step 1 network, and a Step 1 arrow is **required** if
+$A \leadsto B$ in the catalog network.
+
+```{r catalog}
+#| results: hide
+# Official 2022-26 catalog requirements: one row per required course
+catalog <- read_repo_csv("catalog_prereqs_2022_26.csv")
+
+# Keep prerequisites between core courses. For "A or B" requirements,
+# every listed core course gets an arrow.
+cat_links <- catalog |>
+  filter(type == "prerequisite", course %in% core, requires %in% core) |>
+  distinct(from = requires, to = course)
+
+cat_net <- graph_from_data_frame(cat_links, vertices = data.frame(name = core))
+
+# TRUE if you can get from course a to course b by following arrows in network g
+reaches <- function(g, a, b) {
+  a %in% V(g)$name && b %in% V(g)$name && is.finite(distances(g, a, b, mode = "out"))
+}
+
+# 1. Catalog prerequisites: do students' enrollment orders follow them?
+catalog_check <- cat_links |>
+  mutate(result = case_when(
+    !(from %in% V(net)$name & to %in% V(net)$name)   ~ "Course not in enrollment network",
+    mapply(\(a, b) reaches(net, a, b), from, to)     ~ "Followed in enrollment order",
+    TRUE                                             ~ "Not seen in enrollment order"))
+
+# 2. Enrollment arrows: does the catalog require them (directly or through a chain)?
+enroll_check <- as_data_frame(net) |>
+  select(from, to) |>
+  mutate(result = ifelse(mapply(\(a, b) reaches(cat_net, a, b), from, to),
+                         "Required by catalog", "Not a catalog requirement"))
+```
+
+```{r catalog-summary}
+#| fig-height: 2.2
+bind_rows(
+  count(catalog_check, result) |> mutate(set = paste(nrow(catalog_check), "catalog prerequisites")),
+  count(enroll_check, result)  |> mutate(set = paste(nrow(enroll_check), "enrollment arrows"))) |>
+  ggplot(aes(n, set, fill = result)) +
+  geom_col() +
+  geom_text(aes(label = n), position = position_stack(vjust = 0.5), colour = "white") +
+  scale_fill_manual(values = c("Followed in enrollment order" = "#00b894",
+                               "Not seen in enrollment order" = "#d63031",
+                               "Course not in enrollment network" = "#f2a600",
+                               "Required by catalog" = "#257de0",
+                               "Not a catalog requirement" = "grey60")) +
+  labs(x = "Number of arrows", y = NULL, fill = NULL)
+```
+
+```{r catalog-network}
+# One network with both sets of arrows, colored by result
+both <- bind_rows(
+  catalog_check |> mutate(kind = result),
+  enroll_check |> filter(result == "Not a catalog requirement") |>
+    mutate(kind = "Enrollment order only"))
+
+style <- tibble(
+  kind   = c("Followed in enrollment order", "Not seen in enrollment order",
+             "Course not in enrollment network", "Enrollment order only"),
+  color  = c("#00b894", "#d63031", "#f2a600", "grey"),
+  dashes = c(FALSE, TRUE, TRUE, FALSE))
+
+links5 <- both |>
+  left_join(style, by = "kind") |>
+  mutate(arrows = "to", title = paste0(from, " \u2192 ", to, ": ", kind))
+
+# Levels for the combined network, same rule as Step 1
+g5 <- graph_from_data_frame(links5 |> select(from, to))
+level5 <- rep(1, vcount(g5))
+for (v in topo_sort(g5)) {
+  before <- neighbors(g5, v, mode = "in")
+  if (length(before) > 0) level5[v] <- max(level5[before]) + 1
+}
+
+rows5 <- layout_with_sugiyama(g5, layers = level5)$layout[, 1]
+
+nodes5 <- tibble(id = V(g5)$name, label = V(g5)$name, level = level5,
+                 x = level5 * 200, y = rows5 * 45) |>
+  left_join(courses |> select(id = course, subject), by = "id") |>
+  mutate(color = unname(subject_colors[subject]))
+
+visNetwork(nodes5, links5, width = "100%", height = "650px") |>
+  visNodes(physics = FALSE, shape = "dot", size = 12, font = list(size = 22)) |>
+  visEdges(smooth = FALSE, width = 2) |>
+  visOptions(highlightNearest = list(enabled = TRUE, degree = 1),
+             nodesIdSelection = list(main = "Pick a course")) |>
+  visPhysics(enabled = FALSE)
+```
+
+```{r catalog-tables}
+# Catalog prerequisites with the catalog's wording
+catalog_check |>
+  left_join(catalog |> distinct(course, catalog_text), by = c("to" = "course")) |>
+  transmute(Course = to, Requires = from, Result = result, `Catalog text` = catalog_text) |>
+  datatable(rownames = FALSE, options = list(pageLength = 10))
+```
+
+In the network: green = followed, red dashed = not seen in enrollment order, orange dashed = involves
+a course not in the enrollment network, grey = enrollment order the catalog doesn't require.
+
+**Result.** Students follow 21 of the 42 catalog prerequisites. Seven more (such as MATH 142 → STAT 321)
+have $p_{AB} \ge 0.96$ but $g_{AB} \ge 3$, so the 2-term rule leaves them out; 14 involve courses
+with no arrows in Step 1. 19 of the 47 enrollment arrows are catalog requirements.
+
+# Main conclusions
+
+- **Enrollment order recovers the core structure.** Without the catalog, the data rebuild the main
+  prerequisite chains, and students follow 21 of the 42 catalog prerequisites between core courses.
+- **The math sequence is the backbone and the friction point.** MATH 143 is the top bridge, MATH 141
+  and MATH 142 the top foundations, and all three are in the top five for cruciality. Math and
+  statistics also have the highest DFW rates (median about 16%).
+- **IME 305 is the main bridge inside the major.**
+- **Students don't follow one path.** 943 students take 254 different paths through the gateway
+  chain; the most common covers 13%.
 
 # Next steps
 
-1. Add the official quarter-catalog prerequisites and compare them with the network built here.
+1. Fill in the prerequisites not found in the catalog text (PHYS 142, PHYS 143, ENGL 149) using the
+   2022–26 IE flowchart, then re-run Step 5.
 2. Compare groups: freshman vs. transfer admits, and earlier vs. later cohorts.
 3. Build the second event log (term-by-term status) and start the survival analysis.
 4. Turn each step above into a hands-on tutorial section.
